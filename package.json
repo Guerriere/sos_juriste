@@ -1,26 +1,25 @@
 {
-  "name": "sos-juriste-next",
+  "name": "sos-juriste-cabinetpro",
   "version": "0.1.0",
   "private": true,
+  "packageManager": "pnpm@11.2.2",
   "scripts": {
-    "dev": "next dev",
-    "build": "next build",
-    "start": "next start",
-    "lint": "eslint"
+    "dev": "pnpm --parallel --filter @sos/web --filter @sos/api dev",
+    "dev:web": "pnpm --filter @sos/web dev",
+    "dev:api": "pnpm --filter @sos/api dev",
+    "build": "pnpm --filter @sos/shared build && pnpm --filter @sos/api build && pnpm --filter @sos/web build",
+    "lint": "pnpm -r lint",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test",
+    "prisma:generate": "pnpm --filter @sos/api exec prisma generate --schema=../../prisma/schema.prisma",
+    "prisma:validate": "pnpm --filter @sos/api exec prisma validate --schema=../../prisma/schema.prisma"
   },
   "dependencies": {
-    "next": "16.5.3",
-    "react": "19.3.1",
-    "react-dom": "19.3.1"
+    "@prisma/client": "^6.6.0"
   },
   "devDependencies": {
-    "@tailwindcss/turbopack": "4.3.3",
-    "@types/node": "^20",
-    "@types/react": "^19",
-    "@types/react-dom": "^19",
-    "eslint": "^10",
-    "eslint-config-next": "16.5.3",
-    "tailwindcss": "4.3.3",
-    "typescript": "^5"
+    "@playwright/test": "^1.66.1",
+    "prisma": "^6.6.0",
+    "typescript": "^5.9.3"
   }
 }

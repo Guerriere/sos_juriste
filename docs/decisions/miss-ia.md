@@ -1,0 +1,9 @@
+# Décisions de Miss IA — 2026-12-28
+
+| N° | Sujet | Décision validée | Impact technique immédiat |
+| --- | --- | --- | --- |
+| M-01 | Architecture dépôt | **Monorepo `pnpm`** (`apps/web`, `apps/api`, `packages/shared`, `prisma/`). | Exécuter la migration monorepo (`chore/monorepo-init` ou `main`), supprimer `package-lock.json`. |
+| M-02 | Envoi d'une demande SOS Juriste | **Multi-destinataires possible, premier qui répond/accepte annule les autres.** | `LegalRequest` peut avoir un groupe/lot d'envoi (`RequestDispatch` / `requestGroupId`) ; acceptation atomique avec verrou DB (`SELECT ... FOR UPDATE` / transaction) pour annuler immédiatement les autres demandes du même lot sans double acceptation. |
+| M-03 | Authentification pilote Lot 1 | **E-mail + OTP** au démarrage pilote. | Flux principal `email + OTP` (code hashé, TTL 5 min, max 5 essais, anti-énumération). Champ `phone` conservé optionnel/normalisé en base pour activation SMS ultérieure. |
+| M-04 | Lisibilité IA, avis et tarifs | **Rendre lisible** (transparent et compréhensible, pas masqué). | Module IA activable avec consentement explicite + mention claire « Proposition à relire — ne constitue pas un avis juridique ». Tarifs indicatifs et avis (distinguant absence d'avis vs mauvaise note) affichés lisiblement selon `DESIGN.md` §8 ; noms de produits `SOS Juriste` et `CabinetPro`. |
+| M-05 | Réglages Lot 1 (`À VALIDER` confirmés) | **(a)** Expiration à **48 h ouvrées**, **(b)** coordonnées directes révélées **après acceptation + consentement**, **(c)** KYC suspendu/expiré = **retrait de l'annuaire SOS mais accès maintenu aux dossiers CabinetPro existants**. | Harmoniser `REQUEST_EXPIRY_BUSINESS_HOURS=48`, DTO pré-acceptation sans coordonnées directes, filtre annuaire sur `kycStatus === 'VALIDE'` non expiré sans bloquer `CabinetPro`. |

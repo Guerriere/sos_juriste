@@ -1,0 +1,490 @@
+@import "tailwindcss";
+
+:root {
+  /* Palette officielle — docs/DESIGN.md §2 */
+  --navy: #0b1f3a;
+  --gold: #f29100;
+  --accent: #f29100;
+  --accent-hover: #d98200;
+  --blue: #1d5fd1;
+  --surface: #f3f6fb;
+  --card: #ffffff;
+  --text: #1b2433;
+  --muted: #5b6677;
+  --border: #e2e8f0;
+  --border-input: #7c8798;
+  --ok: #157f3b;
+  --ok-bg: #e7f5ec;
+  --warn: #6b4e00;
+  --warn-bg: #fff4d6;
+  --danger: #b42318;
+  --danger-bg: #fdecea;
+  --info-bg: #e8f0fe;
+  --neutral-bg: #eef2f7;
+
+  /* Typographie système — sans téléchargement (connexions lentes) */
+  --font-system: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-editorial: Georgia, "Times New Roman", Times, serif;
+  --text-page: 1.5rem;
+  --leading-page: 2rem;
+  --text-page-desktop: 1.75rem;
+  --leading-page-desktop: 2.25rem;
+  --text-section: 1.25rem;
+  --leading-section: 1.75rem;
+  --text-card: 1rem;
+  --leading-card: 1.5rem;
+  --text-base: 1rem;
+  --leading-base: 1.5rem;
+  --text-sm: 0.875rem;
+  --leading-sm: 1.25rem;
+
+  /* Espaces autorisés — docs/DESIGN.md §3 */
+  --space-1: 0.25rem; /* 4 px */
+  --space-2: 0.5rem;  /* 8 px */
+  --space-3: 0.75rem; /* 12 px */
+  --space-4: 1rem;    /* 16 px */
+  --space-6: 1.5rem;  /* 24 px */
+  --space-8: 2rem;    /* 32 px */
+  --space-12: 3rem;   /* 48 px */
+
+  /* Rayons */
+  --radius-control: 0.5rem; /* 8 px — boutons et champs */
+  --radius-card: 0.875rem;  /* 14 px — cartes et fenêtres */
+  --radius-pill: 9999px;    /* arrondi complet — statuts */
+
+  /* Ombres maîtrisées pour les cartes et éléments flottants */
+  --shadow-card: 0 1px 3px rgba(11, 31, 58, 0.05), 0 8px 24px rgba(11, 31, 58, 0.04);
+  --shadow-floating: 0 12px 32px rgba(11, 31, 58, 0.16);
+  --backdrop: rgba(11, 31, 58, 0.55);
+
+  /* Focus et mouvement */
+  --focus-width: 3px;
+  --focus-offset: 2px;
+  --motion-duration: 150ms;
+}
+
+@theme inline {
+  --color-navy: var(--navy);
+  --color-gold: var(--gold);
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-blue: var(--blue);
+  --color-surface: var(--surface);
+  --color-card: var(--card);
+  --color-text: var(--text);
+  --color-muted: var(--muted);
+  --color-border: var(--border);
+  --color-border-input: var(--border-input);
+  --color-ok: var(--ok);
+  --color-ok-bg: var(--ok-bg);
+  --color-warn: var(--warn);
+  --color-warn-bg: var(--warn-bg);
+  --color-danger: var(--danger);
+  --color-danger-bg: var(--danger-bg);
+  --color-info-bg: var(--info-bg);
+  --color-neutral-bg: var(--neutral-bg);
+
+  --font-sans: var(--font-system);
+  --font-serif: var(--font-editorial);
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  --radius-control: var(--radius-control);
+  --radius-card: var(--radius-card);
+  --shadow-floating: var(--shadow-floating);
+}
+
+@layer base {
+  * {
+    box-sizing: border-box;
+  }
+
+  html,
+  body {
+    margin: 0;
+    min-height: 100%;
+  }
+
+  body {
+    background-color: var(--surface);
+    color: var(--text);
+    font-family: var(--font-system);
+    font-size: var(--text-base);
+    line-height: var(--leading-base);
+  }
+
+  button,
+  input,
+  select,
+  textarea {
+    font: inherit;
+  }
+
+  button:not(:disabled) {
+    cursor: pointer;
+  }
+
+  /* Focus visible global — contour bleu 3 px sur clair, or 3 px sur marine */
+  :focus-visible {
+    outline: var(--focus-width) solid var(--blue);
+    outline-offset: var(--focus-offset);
+  }
+
+  .on-navy :focus-visible,
+  [data-surface="navy"] :focus-visible {
+    outline-color: var(--gold);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+}
+
+/* Échelle typographique — jamais sous 14 px (dans @layer components pour respecter les utilitaires text-*) */
+@layer components {
+  .type-hero-title {
+    margin: 0;
+    color: var(--navy);
+    font-size: 2rem;
+    line-height: 1.15;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+  }
+
+  @media (min-width: 640px) {
+    .type-hero-title {
+      font-size: 2.5rem;
+    }
+  }
+
+  @media (min-width: 1024px) {
+    .type-hero-title {
+      font-size: 3rem;
+    }
+  }
+
+  .type-page-title {
+    margin: 0;
+    color: var(--navy);
+    font-size: var(--text-page);
+    line-height: var(--leading-page);
+    font-weight: 700;
+  }
+
+  @media (min-width: 640px) {
+    .type-page-title {
+      font-size: var(--text-page-desktop);
+      line-height: var(--leading-page-desktop);
+    }
+  }
+
+  .type-section-title {
+    margin: 0;
+    color: var(--navy);
+    font-size: var(--text-section);
+    line-height: var(--leading-section);
+    font-weight: 700;
+  }
+
+  .type-card-title {
+    margin: 0;
+    color: var(--navy);
+    font-size: var(--text-card);
+    line-height: var(--leading-card);
+    font-weight: 600;
+  }
+}
+
+.type-secondary {
+  color: var(--muted);
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Transitions courtes et utiles */
+.ui-transition {
+  transition-property: background-color, border-color, color, opacity;
+  transition-duration: var(--motion-duration);
+  transition-timing-function: ease;
+}
+
+/* Dialog natif — plein écran sur téléphone, carte 12 px sur ordinateur */
+dialog.ui-dialog {
+  border: 1px solid var(--border);
+  background-color: var(--card);
+  color: var(--text);
+  padding: 0;
+  margin: 0;
+  width: 100dvw;
+  max-width: 100dvw;
+  height: 100dvh;
+  max-height: 100dvh;
+  border-radius: 0;
+  box-shadow: var(--shadow-floating);
+  overscroll-behavior: contain;
+}
+
+dialog.ui-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.ui-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+dialog.ui-dialog::backdrop {
+  background-color: var(--backdrop);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+@media (min-width: 640px) {
+  dialog.ui-dialog {
+    margin: auto;
+    width: min(32rem, calc(100dvw - 2rem));
+    max-width: 36rem;
+    height: auto;
+    max-height: calc(100dvh - 3rem);
+    border-radius: var(--radius-card);
+  }
+
+  dialog.ui-dialog[data-size="lg"] {
+    width: min(44rem, calc(100dvw - 2rem));
+    max-width: 44rem;
+  }
+}
+
+/* DataList — table sémantique desktop, lignes empilées < 600 px via @container */
+.ui-datalist-wrapper {
+  container-type: inline-size;
+  container-name: datalist;
+  overflow-x: auto;
+  background-color: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+}
+
+.ui-datalist-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+}
+
+.ui-datalist-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background-color: var(--surface);
+  color: var(--muted);
+  font-weight: 600;
+  text-align: left;
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.ui-datalist-table thead th[data-align="right"],
+.ui-datalist-table tbody td[data-align="right"],
+.ui-datalist-table tbody th[data-align="right"] {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.ui-datalist-table tbody th,
+.ui-datalist-table tbody td {
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--border);
+  vertical-align: top;
+  text-align: left;
+  color: var(--text);
+}
+
+.ui-datalist-table tbody tr:last-child th,
+.ui-datalist-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.ui-datalist-table tbody tr:hover {
+  background-color: var(--surface);
+}
+
+.ui-datalist-table tbody th[scope="row"] {
+  font-weight: 600;
+  color: var(--navy);
+}
+
+@container datalist (max-width: 599px) {
+  .ui-datalist-table,
+  .ui-datalist-table tbody,
+  .ui-datalist-table tr,
+  .ui-datalist-table th,
+  .ui-datalist-table td {
+    display: block;
+  }
+
+  .ui-datalist-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  .ui-datalist-table tbody tr {
+    padding: var(--space-3) var(--space-4);
+    border-bottom: 1px solid var(--border);
+  }
+
+  .ui-datalist-table tbody tr:last-child {
+    border-bottom: 0;
+  }
+
+  .ui-datalist-table tbody th[scope="row"] {
+    padding: 0 0 var(--space-2) 0;
+    border-bottom: 0;
+    font-size: var(--text-base);
+    line-height: var(--leading-base);
+  }
+
+  .ui-datalist-table tbody td {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--space-3);
+    padding: var(--space-1) 0;
+    border-bottom: 0;
+    text-align: right;
+  }
+
+  .ui-datalist-table tbody td::before {
+    content: var(--col-label, attr(data-label));
+    color: var(--muted);
+    font-weight: 600;
+    text-align: left;
+    flex: 0 0 auto;
+  }
+}
+
+/* Tabs — une ligne avec défilement horizontal et soulignement border-block-end */
+.ui-tablist {
+  display: flex;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--border);
+  gap: var(--space-1);
+  scrollbar-width: thin;
+}
+
+.ui-tab {
+  position: relative;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 2.75rem;
+  padding: var(--space-2) var(--space-3);
+  background-color: transparent;
+  border: 0;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+  font-weight: 600;
+  white-space: nowrap;
+  transition: color var(--motion-duration) ease;
+}
+
+.ui-tab:hover {
+  color: var(--navy);
+}
+
+.ui-tab::after {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  inset-block-end: 0;
+  border-block-end: 3px solid transparent;
+  transition: border-color var(--motion-duration) ease;
+}
+
+.ui-tab[aria-selected="true"] {
+  color: var(--navy);
+}
+
+.ui-tab[aria-selected="true"]::after {
+  border-block-end-color: var(--blue);
+}
+
+/* Barre de progression native — FileUpload */
+.ui-progress {
+  appearance: none;
+  width: 100%;
+  height: 0.5rem;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background-color: var(--neutral-bg);
+  overflow: hidden;
+}
+
+.ui-progress::-webkit-progress-bar {
+  background-color: var(--neutral-bg);
+  border-radius: var(--radius-pill);
+}
+
+.ui-progress::-webkit-progress-value {
+  background-color: var(--blue);
+  border-radius: var(--radius-pill);
+}
+
+.ui-progress::-moz-progress-bar {
+  background-color: var(--blue);
+  border-radius: var(--radius-pill);
+}
+
+.ui-progress[data-status="success"]::-webkit-progress-value,
+.ui-progress[data-status="success"]::-moz-progress-bar {
+  background-color: var(--ok);
+}
+
+.ui-progress[data-status="error"]::-webkit-progress-value,
+.ui-progress[data-status="error"]::-moz-progress-bar {
+  background-color: var(--danger);
+}
+
+/* Skeleton — impulsion sobre respectant prefers-reduced-motion */
+@keyframes ui-skeleton-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+.ui-skeleton {
+  background-color: var(--neutral-bg);
+  border-radius: var(--radius-control);
+  animation: ui-skeleton-pulse 1.4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-skeleton {
+    animation: none;
+  }
+}

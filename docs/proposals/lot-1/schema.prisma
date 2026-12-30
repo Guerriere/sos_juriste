@@ -1,0 +1,2165 @@
+// =============================================================================
+// SOS Juriste + CabinetPro — PROPOSITION DE SCHÉMA PRISMA (LOT 1 — MVP PILOTE)
+// Statut : PROPOSITION (ne pas exécuter tant que le monorepo n'est pas validé)
+// Périmètre : 5 à 10 cabinets d'avocats pilotes, sans argent réel.
+// Fuseau de référence : Africa/Douala (stockage UTC obligatoire).
+// Devise de référence : XAF / FCFA (entiers sans décimales).
+//
+// ⚠️ Règles non négociables intégrées au modèle :
+//   - Aucun argent réel / crédit / fonds de tiers actif (feature flags false).
+//   - Badge « Vérifié » (isVerified / KYC) strictement indépendant de subscriptionTier.
+//   - DossierNote toujours INTERNAL_ONLY (jamais exposable côté SOS Juriste / client).
+//   - AuditLog append-only, DossierEvent immuable, Deadline jamais supprimée physiquement.
+//   - Isolation multi-cabinets + restriction nominative par dossier (complétée par RLS).
+//   - Points juridiques/tarifaires non confirmés marqués « À VALIDER » avec D-xx.
+// =============================================================================
+
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["postgresqlExtensions"]
+}
+
+datasource db {
+  provider   = "postgresql"
+  url        = env("DATABASE_URL")
+  extensions = [uuidOssp(map: "uuid-ossp"), unaccent, pgTrgm(map: "pg_trgm")]
+}
+
+// =============================================================================
+// ENUMS — IDENTITÉ, RÔLES, CONFORMITÉ LOI N° 2024/017
+// =============================================================================
+
+enum Locale {
+  FR
+  EN
+}
+
+enum UserStatus {
+  PENDING_VERIFICATION
+  ACTIVE
+  SUSPENDED
+  DEACTIVATED
+  ANONYMIZED
+}
+
+enum GlobalRole {
+  JUSTICIABLE
+  PROFESSIONNEL
+  ADMIN_SOS
+  ADMIN_PLATEFORME
+  SUPPORT_AUDIT
+}
+
+enum OtpChannel {
+  EMAIL
+  PHONE
+}
+
+enum OtpPurpose {
+  SIGNUP
+  LOGIN
+  VERIFY_EMAIL
+  VERIFY_PHONE
+  PASSWORD_RESET
+  MFA_CHALLENGE
+  SENSITIVE_ACTION
+}
+
+enum LegalDocumentType {
+  CGU
+  PRIVACY_POLICY
+  EXTERNAL_AI_NOTICE
+  DEADLINE_DISCLAIMER
+  COOKIE_NOTICE
+}
+
+enum ConsentPurpose {
+  CGU
+  PRIVACY_POLICY
+  EXTERNAL_AI_PROCESSING
+  CONTACT_REVELATION        // À VALIDER — D-20
+  ADVERSE_PARTY_DISCLOSURE
+  MARKETING_OPT_IN
+}
+
+enum DataSubjectRequestType {
+  ACCESS
+  RECTIFICATION
+  ERASURE
+  EXPORT
+  OBJECTION
+  RESTRICTION
+  WITHDRAW_CONSENT
+}
+
+enum DataSubjectRequestStatus {
+  RECEIVED
+  IN_REVIEW
+  PARTIAL_LEGAL_HOLD // Conflit entre effacement et obligation légale de conservation (D-14)
+  COMPLETED
+  REJECTED
+  CANCELLED
+}
+
+enum BreachSeverity {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+// =============================================================================
+// ENUMS — PROFILS PUBLICS, KYC, ABONNEMENTS (SÉPARÉS), CABINETS
+// =============================================================================
+
+enum ProfessionType {
+  AVOCAT            // Prioritaire Lot 1 — À VALIDER D-13
+  HUISSIER          // Lot 2/3
+  NOTAIRE           // Lot 2
+  EXPERT_COMPTABLE  // Lot 2
+  FISCALISTE        // Lot 2
+  JURISTE_CONSEIL   // À VALIDER D-13
+}
+
+enum ConsultationMode {
+  IN_PERSON
+  PHONE
+  VIDEO // Lot 3 — désactivé par défaut
+}
+
+enum AvailabilityStatus {
+  AVAILABLE
+  LIMITED
+  ON_LEAVE
+  NOT_ACCEPTING
+}
+
+/// Aligné strictement sur docs/DESIGN.md §7 (colonne Vérification)
+enum KycStatus {
+  INCOMPLET          // Neutre : « Incomplet »
+  SOUMIS             // Bleu   : « Soumis »
+  EN_VERIFICATION    // Bleu   : « En vérification »
+  COMPLEMENT_DEMANDE // Attention : « Complément demandé »
+  VALIDE             // Vert   : « Validé »
+  EXPIRE             // Attention : « Expiré »
+  SUSPENDU           // Rouge  : « Suspendu »
+  REJETE             // Rouge  : « Rejeté »
+}
+
+enum KycDocumentType {
+  IDENTITY_CARD
+  PROFESSIONAL_CARD
+  ORDER_ATTESTATION
+  OATH_CERTIFICATE
+  TAX_ATTESTATION
+  OTHER
+}
+
+enum KycDocumentReviewStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  EXPIRED
+}
+
+/// Offre commerciale CabinetPro — STRICTEMENT SÉPARÉE du badge « Vérifié » (KYC).
+/// Tarifs et quotas À VALIDER (D-01, D-02, D-03, D-04).
+enum SubscriptionTier {
+  NONE
+  SOLO     // Indicatif 15 000 FCFA/mois — À VALIDER D-02
+  BUSINESS // Indicatif 30 000 FCFA/mois — À VALIDER D-02
+  PREMIUM  // Indicatif 60 000 FCFA/mois — À VALIDER D-02
+}
+
+enum CabinetStatus {
+  ACTIVE
+  SUSPENDED
+  CLOSING
+  CLOSED
+}
+
+/// Rôles §3.2 du cahier des charges
+enum CabinetRole {
+  ASSOCIE_TITULAIRE
+  COLLABORATEUR
+  ASSISTANT_JURISTE
+  SECRETAIRE_ACCUEIL // Pas de notes confidentielles ni montants par défaut
+  COMPTABLE_CAISSIER // Pas de contenu juridique par défaut
+  STAGIAIRE          // Temporaire (validUntil obligatoire), limité, audit renforcé
+}
+
+enum CabinetMemberStatus {
+  INVITED
+  ACTIVE
+  SUSPENDED
+  LEFT
+}
+
+enum OwnershipTransferStatus {
+  PENDING_ACCEPTANCE
+  COMPLETED
+  CANCELLED
+  EXPIRED
+}
+
+// =============================================================================
+// ENUMS — SOS JURISTE (DEMANDES, MESSAGERIE, RDV, AVIS, SIGNALEMENTS)
+// =============================================================================
+
+enum RequestForType {
+  SELF
+  RELATIVE
+  MINOR
+  COMPANY
+}
+
+enum UrgencyLevel {
+  NORMAL
+  HIGH
+  URGENT_DETENTION         // Garde à vue
+  URGENT_EVICTION          // Expulsion
+  URGENT_DEADLINE_TOMORROW // Délai demain
+}
+
+/// Aligné strictement sur docs/DESIGN.md §7 (colonne Demande)
+enum LegalRequestStatus {
+  BROUILLON          // Neutre : « Brouillon »
+  ENVOYEE            // Bleu   : « Envoyée »
+  COMPLEMENT_DEMANDE // Attention : « Complément demandé »
+  ACCEPTEE           // Vert   : « Acceptée »
+  REFUSEE            // Rouge  : « Refusée »
+  EXPIREE            // Neutre : « Expirée »
+  CLOTUREE           // Neutre : « Clôturée »
+}
+
+enum ConflictCheckStatus {
+  PENDING
+  CLEAR
+  POTENTIAL_CONFLICT
+  CONFIRMED_CONFLICT
+}
+
+enum RequestResponseType {
+  COMPLEMENT_REQUEST
+  COMPLEMENT_PROVIDED
+  ACCEPT
+  REFUSE
+  FORWARD_SUGGESTION
+  CLOSE
+}
+
+enum DocumentSensitivity {
+  LOW
+  NORMAL
+  HIGH
+  HIGHLY_SENSITIVE
+}
+
+enum ConversationScope {
+  SOS_REQUEST            // Fil SOS Juriste : jamais de note interne
+  CABINET_CLIENT_CHANNEL // Canal client explicite CabinetPro
+}
+
+enum MessageVisibility {
+  CLIENT_VISIBLE
+  INTERNAL_CABINET_ONLY
+}
+
+enum AppointmentStatus {
+  PROPOSED
+  CONFIRMED
+  RESCHEDULE_REQUESTED
+  CANCELLED
+  COMPLETED
+  NO_SHOW
+}
+
+enum NotificationChannel {
+  IN_APP
+  PUSH
+  EMAIL
+  SMS
+}
+
+enum NotificationStatus {
+  PENDING
+  SENT
+  FAILED
+  READ
+}
+
+enum ReviewStatus {
+  PUBLISHED
+  PENDING_MODERATION
+  HIDDEN
+  REMOVED
+}
+
+enum ReportTargetType {
+  PROFILE
+  REQUEST
+  REVIEW
+  MESSAGE
+  CABINET
+}
+
+enum ReportStatus {
+  OPEN
+  UNDER_REVIEW
+  ESCALATED_48H      // Relance humaine à 48h
+  HUMAN_REPORT_72H   // Rapport humain à 72h (jamais de décision auto)
+  RESOLVED
+  DISMISSED
+}
+
+// =============================================================================
+// ENUMS — INTERCONNEXION SOS ↔ CABINETPRO
+// =============================================================================
+
+enum ExternalSystem {
+  SOS_JURISTE
+  CABINET_PRO
+}
+
+enum ExternalLinkStatus {
+  ACTIVE
+  REVOKED
+}
+
+enum SyncDirection {
+  SOS_TO_CABINET
+  CABINET_TO_SOS
+}
+
+/// Cahier des charges §8.3
+enum SyncEventStatus {
+  EN_ATTENTE
+  LIVRE
+  ECHOUE
+  A_REESSAYER
+  ANNULE
+  CONFLIT
+}
+
+// =============================================================================
+// ENUMS — CABINETPRO (CLIENTS, DOSSIERS, AUDIENCES, TÂCHES, ÉCHÉANCES, GED)
+// =============================================================================
+
+enum PersonType {
+  PERSONNE_PHYSIQUE
+  PERSONNE_MORALE
+}
+
+enum ClientSource {
+  MANUAL
+  SOS_JURISTE
+  IMPORT
+  REFERRAL
+}
+
+enum ThirdPartyRoleType {
+  PARTIE_ADVERSE
+  ADMINISTRATION
+  CONFRERE
+  MANDANT
+  TEMOIN
+  EXPERT_JUDICIAIRE
+  AUTRE
+}
+
+enum DossierStatus {
+  OPEN
+  ON_HOLD
+  CLOSED
+  ARCHIVED
+}
+
+enum DossierPriority {
+  LOW
+  NORMAL
+  HIGH
+  CRITICAL
+}
+
+enum DossierConfidentiality {
+  CABINET_STANDARD
+  RESTRICTED_MEMBERS
+}
+
+enum DossierAccessLevel {
+  READ
+  WRITE
+  MANAGE
+}
+
+enum DossierPartyCapacity {
+  DEMANDEUR
+  DEFENDEUR
+  PARTIE_CIVILE
+  PREVENU
+  INTERVENANT
+  CONSEIL
+  MANDANT
+  TEMOIN
+  AUTRE
+}
+
+enum HearingType {
+  AUDIENCE
+  RENVOI
+  DELIBERE
+  DECISION
+  MISE_EN_ETAT
+  CONCILIATION
+  AUTRE
+}
+
+enum HearingStatus {
+  SCHEDULED
+  POSTPONED
+  HELD
+  DECISION_RENDERED
+  CANCELLED
+}
+
+/// Aligné strictement sur docs/DESIGN.md §7 (colonne Tâche ou échéance)
+enum WorkItemStatus {
+  A_FAIRE     // Neutre : « À faire »
+  EN_COURS    // Bleu   : « En cours »
+  BIENTOT_DUE // Attention : « Bientôt due »
+  TERMINEE    // Vert   : « Terminée »
+  EN_RETARD   // Rouge  : « En retard »
+}
+
+enum DeadlineSourceType {
+  LAW
+  JURISDICTION
+  CONTRACT
+  PRACTICE
+  MANUAL
+}
+
+enum DocumentCategory {
+  PIECE
+  ACTE
+  CORRESPONDANCE
+  DECISION
+  PREUVE
+  ADMINISTRATIF
+  AUTRE
+}
+
+enum DocumentVisibility {
+  INTERNAL
+  CLIENT_VISIBLE
+}
+
+/// Garde-fou structurel : une DossierNote ne peut être qu'interne.
+enum InternalOnlyVisibility {
+  INTERNAL_ONLY
+}
+
+enum FileScanStatus {
+  PENDING
+  CLEAN
+  INFECTED
+  FAILED
+}
+
+enum SettingValueType {
+  BOOLEAN
+  INTEGER
+  STRING
+  JSON
+}
+
+enum SettingStatus {
+  ACTIVE
+  DISABLED
+  TO_VALIDATE
+}
+
+// =============================================================================
+// 1. IDENTITÉ, COMPTES, SESSIONS, OTP, MFA, CONSENTEMENTS & LOI N° 2024/017
+// =============================================================================
+
+model User {
+  id              String     @id @default(uuid()) @db.Uuid
+  /// Au moins email ou phone non null (garanti par CHECK SQL dans rls-policies.sql)
+  email           String?    @unique
+  phone           String?    @unique // Format E.164 recommandé (+237...)
+  emailVerifiedAt DateTime?
+  phoneVerifiedAt DateTime?
+  passwordHash    String?    // Nullable pour inscription/connexion téléphone OTP uniquement
+  firstName       String
+  lastName        String
+  preferredLocale Locale     @default(FR)
+  timezone        String     @default("Africa/Douala")
+  status          UserStatus @default(PENDING_VERIFICATION)
+
+  // Sécurité MFA/2FA (obligatoire pour pros et admins côté serveur)
+  mfaEnabled         Boolean   @default(false)
+  mfaSecretEncrypted String?   // Chiffré applicativement (KMS/AES-256-GCM)
+  mfaEnforcedAt      DateTime?
+  lastLoginAt        DateTime?
+
+  // Cycle de vie / conformité loi n° 2024/017
+  deletedAt    DateTime?
+  anonymizedAt DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  roles                    UserRoleAssignment[]
+  sessions                 Session[]
+  otpChallenges            OtpChallenge[]
+  mfaRecoveryCodes         MfaRecoveryCode[]
+  consents                 Consent[]
+  dataSubjectRequests      DataSubjectRequest[]       @relation("DsrRequester")
+  dataSubjectResolutions   DataSubjectRequest[]       @relation("DsrResolver")
+  professionalProfile      ProfessionalProfile?
+  cabinetMemberships       CabinetMember[]            @relation("MemberUser")
+  cabinetInvitationsSent   CabinetInvitation[]        @relation("InvitationSender")
+  kycReviews               KycDossier[]               @relation("KycReviewer")
+  kycDecisions             KycDecisionLog[]           @relation("KycDecisionAuthor")
+  legalRequestsSent        LegalRequest[]             @relation("RequestSender")
+  requestResponses         RequestResponse[]
+  messagesSent             Message[]
+  appointmentsAsRequester  Appointment[]              @relation("AppointmentRequester")
+  appointmentsProposed     Appointment[]              @relation("AppointmentProposer")
+  notifications            Notification[]
+  reviewsAuthored          Review[]                   @relation("ReviewAuthor")
+  reviewsModerated         Review[]                   @relation("ReviewModerator")
+  reportsFiled             Report[]                   @relation("ReportAuthor")
+  reportsAssigned          Report[]                   @relation("ReportAdmin")
+  auditLogs                AuditLog[]                 @relation("AuditActor")
+  supportAccesses          ExceptionalSupportAccess[] @relation("SupportAgent")
+  supportApprovals         ExceptionalSupportAccess[] @relation("SupportApprover")
+  documentVersionsUploaded DocumentVersion[]          @relation("DocVersionUploader")
+  shareLinksCreated        ShareLink[]                @relation("ShareLinkCreator")
+  idempotencyKeys          IdempotencyKey[]
+  dossierEvents            DossierEvent[]             @relation("DossierEventActor")
+  settingsUpdated          SystemSetting[]            @relation("SettingUpdater")
+
+  @@index([status])
+  @@index([deletedAt])
+  @@map("users")
+}
+
+model UserRoleAssignment {
+  id        String     @id @default(uuid()) @db.Uuid
+  userId    String     @db.Uuid
+  role      GlobalRole
+  grantedAt DateTime   @default(now())
+  grantedBy String?    @db.Uuid
+  revokedAt DateTime?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, role])
+  @@index([role])
+  @@map("user_role_assignments")
+}
+
+model Session {
+  id               String    @id @default(uuid()) @db.Uuid
+  userId           String    @db.Uuid
+  tokenHash        String    @unique // SHA-256 du token opaque ou refresh token
+  deviceLabel      String?
+  userAgent        String?
+  ipAddress        String?   // Vraie IP derrière reverse proxy (CF/Nginx/Next)
+  activeCabinetId  String?   @db.Uuid
+  mfaVerifiedAt    DateTime?
+  lastSeenAt       DateTime  @default(now())
+  expiresAt        DateTime
+  revokedAt        DateTime?
+  revokeReason     String?
+  createdAt        DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, revokedAt])
+  @@index([expiresAt])
+  @@map("sessions")
+}
+
+model OtpChallenge {
+  id          String     @id @default(uuid()) @db.Uuid
+  userId      String?    @db.Uuid
+  channel     OtpChannel
+  destination String     // Email ou téléphone normalisé
+  purpose     OtpPurpose
+  codeHash    String     // HMAC/hash — jamais stocké en clair
+  attempts    Int        @default(0)
+  maxAttempts Int        @default(5)
+  ipAddress   String?
+  expiresAt   DateTime
+  consumedAt  DateTime?
+  createdAt   DateTime   @default(now())
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([destination, purpose, expiresAt])
+  @@index([userId])
+  @@map("otp_challenges")
+}
+
+model MfaRecoveryCode {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @db.Uuid
+  codeHash  String
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, usedAt])
+  @@map("mfa_recovery_codes")
+}
+
+model LegalDocumentVersion {
+  id            String            @id @default(uuid()) @db.Uuid
+  type          LegalDocumentType
+  version       String            // ex. "2026-12-v1"
+  locale        Locale            @default(FR)
+  title         String
+  contentUrl    String?
+  contentSha256 String
+  effectiveFrom DateTime
+  isCurrent     Boolean           @default(false)
+  publishedAt   DateTime          @default(now())
+
+  consents Consent[]
+
+  @@unique([type, version, locale])
+  @@index([type, isCurrent])
+  @@map("legal_document_versions")
+}
+
+model Consent {
+  id                     String         @id @default(uuid()) @db.Uuid
+  userId                 String         @db.Uuid
+  purpose                ConsentPurpose
+  legalDocumentVersionId String?        @db.Uuid
+  granted                Boolean        @default(true)
+  contextType            String?        // ex. "LEGAL_REQUEST", "SIGNUP"
+  contextId              String?        @db.Uuid
+  ipAddress              String?
+  userAgent              String?
+  grantedAt              DateTime       @default(now())
+  withdrawnAt            DateTime?
+
+  user                 User                  @relation(fields: [userId], references: [id], onDelete: Restrict)
+  legalDocumentVersion LegalDocumentVersion? @relation(fields: [legalDocumentVersionId], references: [id], onDelete: Restrict)
+  aiLegalRequests      LegalRequest[]        @relation("RequestAiConsent")
+
+  @@index([userId, purpose, withdrawnAt])
+  @@index([contextType, contextId])
+  @@map("consents")
+}
+
+/// Demandes d'exercice des droits (loi camerounaise n° 2024/017 du 23 déc. 2024)
+/// Délais de traitement et règles de conservation : À VALIDER (D-14).
+model DataSubjectRequest {
+  id              String                   @id @default(uuid()) @db.Uuid
+  userId          String                   @db.Uuid
+  type            DataSubjectRequestType
+  status          DataSubjectRequestStatus @default(RECEIVED)
+  details         String?
+  dueAt           DateTime?                // Délai légal exact : À VALIDER (D-14)
+  hasLegalHold    Boolean                  @default(false)
+  legalHoldReason String?                  // Trace conflictuelle effacement vs conservation légale
+  exportObjectKey String?                  // Export S3 temporaire signé
+  exportExpiresAt DateTime?
+  resolutionNote  String?
+  resolvedById    String?                  @db.Uuid
+  resolvedAt      DateTime?
+  createdAt       DateTime                 @default(now())
+  updatedAt       DateTime                 @updatedAt
+
+  user       User  @relation("DsrRequester", fields: [userId], references: [id], onDelete: Restrict)
+  resolvedBy User? @relation("DsrResolver", fields: [resolvedById], references: [id], onDelete: SetNull)
+
+  @@index([userId, status])
+  @@index([status, dueAt])
+  @@map("data_subject_requests")
+}
+
+/// Registre des traitements — loi n° 2024/017 (À VALIDER D-14 avec juriste)
+model ProcessingRegisterEntry {
+  id                   String    @id @default(uuid()) @db.Uuid
+  code                 String    @unique
+  name                 String
+  purpose              String
+  legalBasis           String
+  dataCategories       String[]
+  recipientCategories  String[]
+  hasCrossBorderTransfer Boolean @default(false)
+  transferCountries    String[]
+  transferSafeguards   String?
+  retentionRule        String    // À VALIDER (D-14)
+  securityMeasures     String
+  sourceRef            String?   // Source officielle ou « non vérifié »
+  validatedAt          DateTime?
+  validatedBy          String?
+  isActive             Boolean   @default(true)
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@map("processing_register_entries")
+}
+
+/// Registre des incidents / fuites de données personnelles (procédure À VALIDER D-14)
+model DataBreachIncident {
+  id                      String         @id @default(uuid()) @db.Uuid
+  reference               String         @unique
+  severity                BreachSeverity
+  summary                 String
+  affectedCabinetIds      String[]       @db.Uuid
+  affectedUserCountEst    Int?
+  detectedAt              DateTime
+  containedAt             DateTime?
+  authorityNotifiedAt     DateTime?      // Obligation/délai exact : À VALIDER (D-14)
+  dataSubjectsNotifiedAt  DateTime?
+  remediationNotes        String?
+  closedAt                DateTime?
+  createdAt               DateTime       @default(now())
+  updatedAt               DateTime       @updatedAt
+
+  @@index([severity, detectedAt])
+  @@map("data_breach_incidents")
+}
+
+// =============================================================================
+// 2. RÉFÉRENTIELS GÉOGRAPHIQUES, SPÉCIALITÉS, PROFILS PUBLICS & KYC
+// =============================================================================
+
+model City {
+  id         String  @id @default(uuid()) @db.Uuid
+  code       String  @unique // ex. "CM-DLA", "CM-YDE"
+  nameFr     String
+  nameEn     String
+  region     String
+  isActive   Boolean @default(true)
+  sortOrder  Int     @default(100)
+
+  professionalZones ProfessionalZone[]
+  cabinets          Cabinet[]
+  cabinetSites      CabinetSite[]
+  legalRequests     LegalRequest[]
+  clients           Client[]
+  thirdParties      ThirdParty[]
+
+  @@index([isActive, sortOrder])
+  @@map("cities")
+}
+
+model Specialty {
+  id           String           @id @default(uuid()) @db.Uuid
+  slug         String           @unique
+  nameFr       String
+  nameEn       String
+  descriptionFr String?
+  descriptionEn String?
+  professions  ProfessionType[]
+  isActive     Boolean          @default(true)
+  sortOrder    Int              @default(100)
+
+  professionals ProfessionalSpecialty[]
+  legalRequests LegalRequest[]
+
+  @@index([isActive, sortOrder])
+  @@map("specialties")
+}
+
+model ProfessionalProfile {
+  id                   String             @id @default(uuid()) @db.Uuid
+  userId               String             @unique @db.Uuid
+  slug                 String             @unique // SEO
+  displayName          String
+  profession           ProfessionType
+  barAssociation       String?            // ex. Barreau du Cameroun (à vérifier selon ordre)
+  barNumber            String?
+  oathDate             DateTime?          @db.Date
+  bioFr                String?
+  bioEn                String?
+  languages            Locale[]           @default([FR])
+  consultationModes    ConsultationMode[] @default([IN_PERSON, PHONE])
+  indicativeFeeMinXaf  Int?               // FCFA sans décimales — indicatif uniquement
+  indicativeFeeMaxXaf  Int?
+  indicativeFeeNote    String?
+  yearsExperience      Int?
+  avatarObjectKey      String?
+
+  // Disponibilité & continuité
+  availabilityStatus   AvailabilityStatus @default(AVAILABLE)
+  availabilityUntil    DateTime?
+  acceptingNewRequests Boolean            @default(true)
+  isPubliclyListed     Boolean            @default(false)
+
+  // Avis agrégés : reviewCount = 0 => « Aucun avis » (jamais affiché comme 0/5)
+  ratingAverage        Decimal?           @db.Decimal(3, 2)
+  reviewCount          Int                @default(0)
+
+  // ⚠️ SÉPARATION OBLIGATOIRE (REC-07, §7.5) :
+  // - isVerified / verifiedAt / verifiedExpiresAt : EXCLUSIVEMENT pilotés par KYC VALIDE.
+  // - subscriptionTier : statut commercial indépendant, ne déclenche JAMAIS isVerified.
+  isVerified           Boolean            @default(false)
+  verifiedAt           DateTime?
+  verifiedExpiresAt    DateTime?          // Durée de validité À VALIDER (D-09)
+  subscriptionTier     SubscriptionTier   @default(NONE) // À VALIDER (D-01, D-02)
+
+  // Lien volontaire vers un cabinet CabinetPro (jamais forcé)
+  primaryCabinetId     String?            @db.Uuid
+
+  createdAt            DateTime           @default(now())
+  updatedAt            DateTime           @updatedAt
+
+  user                 User                         @relation(fields: [userId], references: [id], onDelete: Restrict)
+  primaryCabinet       Cabinet?                     @relation("CabinetPrimaryPros", fields: [primaryCabinetId], references: [id], onDelete: SetNull)
+  specialties          ProfessionalSpecialty[]
+  zones                ProfessionalZone[]
+  unavailabilities     ProfessionalUnavailability[]
+  kycDossier           KycDossier?
+  legalRequests        LegalRequest[]               @relation("RequestTargetPro")
+  appointments         Appointment[]                @relation("AppointmentPro")
+  reviews              Review[]
+
+  @@index([isPubliclyListed, profession, isVerified])
+  @@index([availabilityStatus, acceptingNewRequests])
+  @@index([primaryCabinetId])
+  @@map("professional_profiles")
+}
+
+model ProfessionalSpecialty {
+  profileId   String @db.Uuid
+  specialtyId String @db.Uuid
+  isPrimary   Boolean @default(false)
+
+  profile   ProfessionalProfile @relation(fields: [profileId], references: [id], onDelete: Cascade)
+  specialty Specialty           @relation(fields: [specialtyId], references: [id], onDelete: Restrict)
+
+  @@id([profileId, specialtyId])
+  @@index([specialtyId])
+  @@map("professional_specialties")
+}
+
+model ProfessionalZone {
+  profileId String  @db.Uuid
+  cityId    String  @db.Uuid
+  isPrimary Boolean @default(false)
+
+  profile ProfessionalProfile @relation(fields: [profileId], references: [id], onDelete: Cascade)
+  city    City                @relation(fields: [cityId], references: [id], onDelete: Restrict)
+
+  @@id([profileId, cityId])
+  @@index([cityId])
+  @@map("professional_zones")
+}
+
+model ProfessionalUnavailability {
+  id           String   @id @default(uuid()) @db.Uuid
+  profileId    String   @db.Uuid
+  startsAt     DateTime
+  endsAt       DateTime
+  reasonPublic String?  // ex. « Congés jusqu'au 15/01 »
+  noteInternal String?
+  createdAt    DateTime @default(now())
+
+  profile ProfessionalProfile @relation(fields: [profileId], references: [id], onDelete: Cascade)
+
+  @@index([profileId, startsAt, endsAt])
+  @@map("professional_unavailabilities")
+}
+
+model KycDossier {
+  id                    String    @id @default(uuid()) @db.Uuid
+  professionalProfileId String    @unique @db.Uuid
+  status                KycStatus @default(INCOMPLET)
+  submittedAt           DateTime?
+  reviewedById          String?   @db.Uuid
+  reviewedAt            DateTime?
+  validUntil            DateTime? // Renouvellement KYC : À VALIDER (D-09)
+  decisionReason        String?   // Motif interne / pro
+  publicNote            String?   // Explication courte affichable sur VerifiedBadge
+  version               Int       @default(1)
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  profile      ProfessionalProfile @relation(fields: [professionalProfileId], references: [id], onDelete: Restrict)
+  reviewedBy   User?               @relation("KycReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+  documents    KycDocument[]
+  decisionLogs KycDecisionLog[]
+
+  @@index([status, submittedAt])
+  @@index([validUntil])
+  @@map("kyc_dossiers")
+}
+
+model KycDocument {
+  id             String                  @id @default(uuid()) @db.Uuid
+  kycDossierId   String                  @db.Uuid
+  docType        KycDocumentType
+  storageKey     String                  @unique // Stockage S3 privé chiffré
+  originalName   String
+  mimeType       String
+  sizeBytes      Int
+  sha256Checksum String
+  scanStatus     FileScanStatus          @default(PENDING)
+  reviewStatus   KycDocumentReviewStatus @default(PENDING)
+  rejectionReason String?
+  expiresAt      DateTime?
+  uploadedAt     DateTime                @default(now())
+  reviewedAt     DateTime?
+
+  kycDossier KycDossier @relation(fields: [kycDossierId], references: [id], onDelete: Cascade)
+
+  @@index([kycDossierId, docType])
+  @@index([scanStatus])
+  @@map("kyc_documents")
+}
+
+/// Journal immuable des décisions KYC (append-only via trigger SQL)
+model KycDecisionLog {
+  id             String     @id @default(uuid()) @db.Uuid
+  kycDossierId   String     @db.Uuid
+  previousStatus KycStatus?
+  newStatus      KycStatus
+  actorUserId    String     @db.Uuid
+  reason         String?
+  createdAt      DateTime   @default(now())
+
+  kycDossier KycDossier @relation(fields: [kycDossierId], references: [id], onDelete: Restrict)
+  actor      User       @relation("KycDecisionAuthor", fields: [actorUserId], references: [id], onDelete: Restrict)
+
+  @@index([kycDossierId, createdAt])
+  @@map("kyc_decision_logs")
+}
+
+// =============================================================================
+// 3. CABINETS MULTI-TENANT & PACKS MÉTIER
+// =============================================================================
+
+model BusinessPack {
+  code          String         @id // "AVOCAT", "HUISSIER", "NOTAIRE", "EXPERT_COMPTABLE", "FISCALISTE"
+  profession    ProfessionType
+  nameFr        String
+  nameEn        String
+  version       String         // ex. "1.0.0"
+  enabledInLot1 Boolean        @default(false) // Seul "AVOCAT" = true au Lot 1
+  sourceRef     String?        // Référence officielle ou « non vérifié »
+  verifiedAt    DateTime?
+  verifiedBy    String?
+  effectiveFrom DateTime?
+  configSchema  Json?          // Métadonnées paramétrables
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+
+  cabinets CabinetBusinessPack[]
+
+  @@map("business_packs")
+}
+
+model Cabinet {
+  id                 String           @id @default(uuid()) @db.Uuid
+  slug               String           @unique
+  name               String
+  legalName          String?
+  professionPrimary  ProfessionType   @default(AVOCAT)
+  registrationNumber String?          // Barreau / Ordre
+  taxId              String?          // NIU
+  email              String?
+  phone              String?
+  address            String?
+  cityId             String?          @db.Uuid
+  timezone           String           @default("Africa/Douala")
+  defaultLocale      Locale           @default(FR)
+
+  // Numérotation configurable des dossiers
+  referencePattern   String           @default("CAB-{YEAR}-{SEQ:4}")
+  referenceNextSeq   Int              @default(1)
+
+  // Commercial & quotas — À VALIDER (D-01, D-02, D-03, D-04). Sans lien avec KYC.
+  subscriptionTier   SubscriptionTier @default(NONE)
+  storageQuotaBytes  BigInt           @default(5368709120) // 5 Go indicatif — À VALIDER D-04
+
+  // Raccordement volontaire à SOS Juriste (règle d'indépendance §1.3)
+  sosLinkEnabled     Boolean          @default(false)
+
+  status             CabinetStatus    @default(ACTIVE)
+  deletedAt          DateTime?
+  createdAt          DateTime         @default(now())
+  updatedAt          DateTime         @updatedAt
+
+  city               City?                      @relation(fields: [cityId], references: [id], onDelete: SetNull)
+  sites              CabinetSite[]
+  members            CabinetMember[]
+  invitations        CabinetInvitation[]
+  ownershipTransfers CabinetOwnershipTransfer[]
+  businessPacks      CabinetBusinessPack[]
+  linkedProfiles     ProfessionalProfile[]      @relation("CabinetPrimaryPros")
+  clients            Client[]
+  thirdParties       ThirdParty[]
+  dossiers           Dossier[]
+  dossierMembers     DossierMember[]
+  dossierEvents      DossierEvent[]
+  hearings           Hearing[]
+  procedureActs      ProcedureAct[]
+  tasks              Task[]
+  deadlines          Deadline[]
+  deadlineReminders  DeadlineReminder[]
+  documents          Document[]
+  documentVersions   DocumentVersion[]
+  shareLinks         ShareLink[]
+  dossierNotes       DossierNote[]
+  conversations      Conversation[]
+  appointments       Appointment[]
+  externalLinks      ExternalLink[]
+  syncEvents         SyncEvent[]
+  auditLogs          AuditLog[]
+  supportAccesses    ExceptionalSupportAccess[]
+  idempotencyKeys    IdempotencyKey[]
+
+  @@index([status, deletedAt])
+  @@index([cityId])
+  @@map("cabinets")
+}
+
+model CabinetBusinessPack {
+  cabinetId  String   @db.Uuid
+  packCode   String
+  isActive   Boolean  @default(true)
+  activatedAt DateTime @default(now())
+
+  cabinet Cabinet      @relation(fields: [cabinetId], references: [id], onDelete: Cascade)
+  pack    BusinessPack @relation(fields: [packCode], references: [code], onDelete: Restrict)
+
+  @@id([cabinetId, packCode])
+  @@map("cabinet_business_packs")
+}
+
+model CabinetSite {
+  id        String   @id @default(uuid()) @db.Uuid
+  cabinetId String   @db.Uuid
+  name      String
+  address   String?
+  phone     String?
+  cityId    String?  @db.Uuid
+  isMain    Boolean  @default(false)
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  cabinet     Cabinet             @relation(fields: [cabinetId], references: [id], onDelete: Cascade)
+  city        City?               @relation(fields: [cityId], references: [id], onDelete: SetNull)
+  members     CabinetMember[]
+  invitations CabinetInvitation[]
+  dossiers    Dossier[]
+
+  @@index([cabinetId, isActive])
+  @@map("cabinet_sites")
+}
+
+/// Règle SQL dans rls-policies.sql :
+/// - si role = STAGIAIRE => validUntil NOT NULL et strictAudit = true
+/// - un cabinet ACTIVE ne peut jamais rester sans au moins un ASSOCIE_TITULAIRE ACTIVE
+model CabinetMember {
+  id                   String              @id @default(uuid()) @db.Uuid
+  cabinetId            String              @db.Uuid
+  userId               String              @db.Uuid
+  role                 CabinetRole
+  isPrimaryOwner       Boolean             @default(false)
+  status               CabinetMemberStatus @default(ACTIVE)
+  siteId               String?             @db.Uuid
+  validFrom            DateTime            @default(now())
+  validUntil           DateTime?           // Obligatoire pour STAGIAIRE
+  strictAudit          Boolean             @default(false)
+  invitedById          String?             @db.Uuid
+  joinedAt             DateTime?
+  leftAt               DateTime?
+  handedOverToMemberId String?             @db.Uuid
+  createdAt            DateTime            @default(now())
+  updatedAt            DateTime            @updatedAt
+
+  cabinet              Cabinet                    @relation(fields: [cabinetId], references: [id], onDelete: Restrict)
+  user                 User                       @relation("MemberUser", fields: [userId], references: [id], onDelete: Restrict)
+  site                 CabinetSite?               @relation(fields: [siteId], references: [id], onDelete: SetNull)
+  handedOverTo         CabinetMember?             @relation("MemberHandover", fields: [handedOverToMemberId], references: [id], onDelete: SetNull)
+  handoversReceived    CabinetMember[]            @relation("MemberHandover")
+  transfersFrom        CabinetOwnershipTransfer[] @relation("TransferFrom")
+  transfersTo          CabinetOwnershipTransfer[] @relation("TransferTo")
+  dossiersLed          Dossier[]                  @relation("DossierLead")
+  dossierAccess        DossierMember[]
+  hearingsResponsible  Hearing[]                  @relation("HearingResponsible")
+  tasksAssigned        Task[]                     @relation("TaskAssignee")
+  deadlinesValidated   Deadline[]                 @relation("DeadlineValidator")
+  remindersReceived    DeadlineReminder[]         @relation("ReminderRecipient")
+  remindersEscalatedTo DeadlineReminder[]         @relation("ReminderEscalatedTo")
+  dossierNotesAuthored DossierNote[]              @relation("NoteAuthor")
+  dossierEvents        DossierEvent[]             @relation("DossierEventMember")
+
+  @@unique([cabinetId, userId])
+  @@index([cabinetId, role, status])
+  @@index([userId, status])
+  @@map("cabinet_members")
+}
+
+model CabinetInvitation {
+  id          String      @id @default(uuid()) @db.Uuid
+  cabinetId   String      @db.Uuid
+  siteId      String?     @db.Uuid
+  email       String?
+  phone       String?
+  role        CabinetRole
+  tokenHash   String      @unique
+  validUntil  DateTime?   // Obligatoire si role = STAGIAIRE
+  invitedById String      @db.Uuid
+  expiresAt   DateTime
+  acceptedAt  DateTime?
+  revokedAt   DateTime?
+  createdAt   DateTime    @default(now())
+
+  cabinet   Cabinet      @relation(fields: [cabinetId], references: [id], onDelete: Cascade)
+  site      CabinetSite? @relation(fields: [siteId], references: [id], onDelete: SetNull)
+  invitedBy User         @relation("InvitationSender", fields: [invitedById], references: [id], onDelete: Restrict)
+
+  @@index([cabinetId, expiresAt])
+  @@map("cabinet_invitations")
+}
+
+model CabinetOwnershipTransfer {
+  id           String                  @id @default(uuid()) @db.Uuid
+  cabinetId    String                  @db.Uuid
+  fromMemberId String                  @db.Uuid
+  toMemberId   String                  @db.Uuid
+  status       OwnershipTransferStatus @default(PENDING_ACCEPTANCE)
+  reason       String?
+  mfaConfirmed Boolean                 @default(false)
+  expiresAt    DateTime
+  completedAt  DateTime?
+  createdAt    DateTime                @default(now())
+
+  cabinet    Cabinet       @relation(fields: [cabinetId], references: [id], onDelete: Restrict)
+  fromMember CabinetMember @relation("TransferFrom", fields: [fromMemberId], references: [id], onDelete: Restrict)
+  toMember   CabinetMember @relation("TransferTo", fields: [toMemberId], references: [id], onDelete: Restrict)
+
+  @@index([cabinetId, status])
+  @@map("cabinet_ownership_transfers")
+}
+
+// =============================================================================
+// 4. SOS JURISTE — DEMANDES, MESSAGERIE, RDV, NOTIFICATIONS, AVIS, SIGNALEMENTS
+// =============================================================================
+
+model LegalRequest {
+  id                String             @id @default(uuid()) @db.Uuid
+  reference         String             @unique // ex. "REQ-2026-00001"
+  requesterUserId   String             @db.Uuid
+  targetProfileId   String?            @db.Uuid
+  /// Renvoi vers un autre pro sans ressaisie après refus/expiration
+  parentRequestId   String?            @db.Uuid
+
+  // Demande pour soi / proche / mineur / entreprise
+  requestForType    RequestForType     @default(SELF)
+  requestForLabel   String?
+  companyName       String?
+
+  specialtyId       String?            @db.Uuid
+  cityId            String?            @db.Uuid
+  urgencyLevel      UrgencyLevel       @default(NORMAL)
+  urgencyNote       String?
+  title             String?
+  description       String?
+  preferredLanguage Locale             @default(FR)
+  preferredMode     ConsultationMode   @default(IN_PERSON)
+
+  // Contrôle conflit d'intérêts AVANT acceptation
+  adversePartyName                String?
+  adversePartyDetails             String?
+  adversePartyDisclosureConsentAt DateTime? // Accord de révélation préalable de la partie adverse
+  conflictCheckStatus             ConflictCheckStatus @default(PENDING)
+  conflictCheckedById             String?             @db.Uuid
+  conflictCheckedAt               DateTime?
+
+  // Révélation des coordonnées — À VALIDER (D-20)
+  contactRevealConsentAt DateTime?
+
+  // Statut & délais — expiration À VALIDER (D-18)
+  status        LegalRequestStatus @default(BROUILLON)
+  submittedAt   DateTime?
+  expiresAt     DateTime?
+  acceptedAt    DateTime?
+  closedAt      DateTime?
+  refusalReason String? // Facultatif
+
+  // Assistance IA prudente (parcours complet sans IA garanti)
+  aiDisabled              Boolean   @default(false)
+  aiConsentId             String?   @db.Uuid
+  aiGenerated             Boolean   @default(false)
+  aiSuggestedSummary      String?
+  aiSuggestedCategorySlug String?
+  aiSuggestedUrgency      UrgencyLevel?
+  aiModelVersion          String?
+  aiPromptHash            String?
+  aiReviewedByUserAt      DateTime? // Relecture explicite par le justiciable
+  aiUserEdited            Boolean   @default(false)
+
+  version   Int       @default(1) // Verrou optimiste
+  deletedAt DateTime?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  requester       User                     @relation("RequestSender", fields: [requesterUserId], references: [id], onDelete: Restrict)
+  targetProfile   ProfessionalProfile?     @relation("RequestTargetPro", fields: [targetProfileId], references: [id], onDelete: Restrict)
+  parentRequest   LegalRequest?            @relation("RequestForwardChain", fields: [parentRequestId], references: [id], onDelete: SetNull)
+  forwardedCopies LegalRequest[]           @relation("RequestForwardChain")
+  specialty       Specialty?               @relation(fields: [specialtyId], references: [id], onDelete: SetNull)
+  city            City?                    @relation(fields: [cityId], references: [id], onDelete: SetNull)
+  aiConsent       Consent?                 @relation("RequestAiConsent", fields: [aiConsentId], references: [id], onDelete: SetNull)
+  attachments     LegalRequestAttachment[]
+  responses       RequestResponse[]
+  conversation    Conversation?
+  appointments    Appointment[]
+  review          Review?
+  linkedDossiers  Dossier[]                @relation("DossierFromRequest")
+
+  @@index([requesterUserId, status])
+  @@index([targetProfileId, status, submittedAt])
+  @@index([status, expiresAt])
+  @@index([parentRequestId])
+  @@map("legal_requests")
+}
+
+model LegalRequestAttachment {
+  id             String              @id @default(uuid()) @db.Uuid
+  legalRequestId String              @db.Uuid
+  storageKey     String              @unique
+  originalName   String
+  mimeType       String
+  sizeBytes      Int
+  sha256Checksum String
+  sensitivity    DocumentSensitivity @default(NORMAL)
+  scanStatus     FileScanStatus      @default(PENDING)
+  scannedAt      DateTime?
+  uploadedAt     DateTime            @default(now())
+
+  legalRequest LegalRequest @relation(fields: [legalRequestId], references: [id], onDelete: Cascade)
+
+  @@index([legalRequestId])
+  @@index([scanStatus])
+  @@map("legal_request_attachments")
+}
+
+model RequestResponse {
+  id             String              @id @default(uuid()) @db.Uuid
+  legalRequestId String              @db.Uuid
+  actorUserId    String              @db.Uuid
+  responseType   RequestResponseType
+  message        String?
+  createdAt      DateTime            @default(now())
+
+  legalRequest LegalRequest @relation(fields: [legalRequestId], references: [id], onDelete: Cascade)
+  actor        User         @relation(fields: [actorUserId], references: [id], onDelete: Restrict)
+
+  @@index([legalRequestId, createdAt])
+  @@map("request_responses")
+}
+
+model Conversation {
+  id             String            @id @default(uuid()) @db.Uuid
+  scope          ConversationScope
+  legalRequestId String?           @unique @db.Uuid
+  cabinetId      String?           @db.Uuid
+  dossierId      String?           @unique @db.Uuid
+  closedAt       DateTime?
+  createdAt      DateTime          @default(now())
+  updatedAt      DateTime          @updatedAt
+
+  legalRequest LegalRequest? @relation(fields: [legalRequestId], references: [id], onDelete: Restrict)
+  cabinet      Cabinet?      @relation(fields: [cabinetId], references: [id], onDelete: Restrict)
+  dossier      Dossier?      @relation(fields: [dossierId], references: [id], onDelete: Restrict)
+  messages     Message[]
+  appointments Appointment[]
+
+  @@index([cabinetId])
+  @@map("conversations")
+}
+
+model Message {
+  id                    String            @id @default(uuid()) @db.Uuid
+  conversationId        String            @db.Uuid
+  senderUserId          String            @db.Uuid
+  visibility            MessageVisibility @default(CLIENT_VISIBLE)
+  body                  String
+  clientGeneratedId     String?           // Idempotence réseau lent / mobile
+  readByRequesterAt     DateTime?
+  readByProfessionalAt  DateTime?
+  editedAt              DateTime?
+  deletedAt             DateTime?
+  createdAt             DateTime          @default(now())
+
+  conversation Conversation        @relation(fields: [conversationId], references: [id], onDelete: Restrict)
+  sender       User                @relation(fields: [senderUserId], references: [id], onDelete: Restrict)
+  attachments  MessageAttachment[]
+
+  @@unique([conversationId, senderUserId, clientGeneratedId])
+  @@index([conversationId, createdAt])
+  @@map("messages")
+}
+
+model MessageAttachment {
+  id             String         @id @default(uuid()) @db.Uuid
+  messageId      String         @db.Uuid
+  storageKey     String         @unique
+  originalName   String
+  mimeType       String
+  sizeBytes      Int
+  sha256Checksum String
+  scanStatus     FileScanStatus @default(PENDING)
+  scannedAt      DateTime?
+  uploadedAt     DateTime       @default(now())
+
+  message Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+
+  @@index([messageId])
+  @@map("message_attachments")
+}
+
+/// Anti double réservation garanti côté PostgreSQL (contrainte EXCLUDE GiST dans rls-policies.sql)
+model Appointment {
+  id                    String            @id @default(uuid()) @db.Uuid
+  conversationId        String?           @db.Uuid
+  legalRequestId        String?           @db.Uuid
+  cabinetId             String?           @db.Uuid
+  dossierId             String?           @db.Uuid
+  professionalProfileId String            @db.Uuid
+  requesterUserId       String            @db.Uuid
+  proposedByUserId      String            @db.Uuid
+  mode                  ConsultationMode  @default(IN_PERSON)
+  locationOrNote        String?
+  startsAt              DateTime
+  endsAt                DateTime
+  timezone              String            @default("Africa/Douala")
+  status                AppointmentStatus @default(PROPOSED)
+  confirmedAt           DateTime?
+  cancelledAt           DateTime?
+  cancelReason          String?
+  version               Int               @default(1)
+  createdAt             DateTime          @default(now())
+  updatedAt             DateTime          @updatedAt
+
+  conversation        Conversation?       @relation(fields: [conversationId], references: [id], onDelete: SetNull)
+  legalRequest        LegalRequest?       @relation(fields: [legalRequestId], references: [id], onDelete: SetNull)
+  cabinet             Cabinet?            @relation(fields: [cabinetId], references: [id], onDelete: SetNull)
+  dossier             Dossier?            @relation(fields: [dossierId], references: [id], onDelete: SetNull)
+  professionalProfile ProfessionalProfile @relation("AppointmentPro", fields: [professionalProfileId], references: [id], onDelete: Restrict)
+  requester           User                @relation("AppointmentRequester", fields: [requesterUserId], references: [id], onDelete: Restrict)
+  proposedBy          User                @relation("AppointmentProposer", fields: [proposedByUserId], references: [id], onDelete: Restrict)
+
+  @@index([professionalProfileId, startsAt, status])
+  @@index([requesterUserId, startsAt])
+  @@index([cabinetId, startsAt])
+  @@map("appointments")
+}
+
+/// Notifications : lockScreenTitle / lockScreenBody DOIVENT être neutres (sans nom ni sujet).
+model Notification {
+  id              String              @id @default(uuid()) @db.Uuid
+  userId          String              @db.Uuid
+  channel         NotificationChannel
+  type            String              // ex. "NEW_MESSAGE", "REQUEST_ACCEPTED", "DEADLINE_REMINDER"
+  lockScreenTitle String              // ex. "SOS Juriste"
+  lockScreenBody  String              // ex. "Vous avez un nouveau message"
+  deepLinkPath    String?             // Route sans PII ni sujet dans l'URL
+  entityType      String?
+  entityId        String?             @db.Uuid
+  status          NotificationStatus  @default(PENDING)
+  idempotencyKey  String?             @unique
+  sentAt          DateTime?
+  readAt          DateTime?
+  failureReason   String?
+  createdAt       DateTime            @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, status, createdAt])
+  @@map("notifications")
+}
+
+model Review {
+  id                    String       @id @default(uuid()) @db.Uuid
+  legalRequestId        String       @unique @db.Uuid
+  professionalProfileId String       @db.Uuid
+  authorUserId          String       @db.Uuid
+  rating                Int          // 1..5 (CHECK SQL)
+  comment               String?
+  status                ReviewStatus @default(PUBLISHED)
+  moderatedById         String?      @db.Uuid
+  moderatedAt           DateTime?
+  moderationReason      String?
+  professionalReply     String?
+  repliedAt             DateTime?
+  createdAt             DateTime     @default(now())
+  updatedAt             DateTime     @updatedAt
+
+  legalRequest        LegalRequest        @relation(fields: [legalRequestId], references: [id], onDelete: Restrict)
+  professionalProfile ProfessionalProfile @relation(fields: [professionalProfileId], references: [id], onDelete: Restrict)
+  author              User                @relation("ReviewAuthor", fields: [authorUserId], references: [id], onDelete: Restrict)
+  moderatedBy         User?               @relation("ReviewModerator", fields: [moderatedById], references: [id], onDelete: SetNull)
+
+  @@index([professionalProfileId, status, createdAt])
+  @@map("reviews")
+}
+
+/// Signalements & litiges : relance 48h et rapport humain à 72h, jamais de décision automatique.
+model Report {
+  id                  String           @id @default(uuid()) @db.Uuid
+  reporterUserId      String           @db.Uuid
+  targetType          ReportTargetType
+  targetId            String           @db.Uuid
+  reasonCategory      String
+  description         String
+  status              ReportStatus     @default(OPEN)
+  slaReminder48hAt    DateTime         // Calculé à la création (+48h)
+  slaHumanReport72hAt DateTime         // Calculé à la création (+72h)
+  assignedAdminId     String?          @db.Uuid
+  resolutionSummary   String?
+  resolvedAt          DateTime?
+  createdAt           DateTime         @default(now())
+  updatedAt           DateTime         @updatedAt
+
+  reporter      User  @relation("ReportAuthor", fields: [reporterUserId], references: [id], onDelete: Restrict)
+  assignedAdmin User? @relation("ReportAdmin", fields: [assignedAdminId], references: [id], onDelete: SetNull)
+
+  @@index([status, slaReminder48hAt])
+  @@index([targetType, targetId])
+  @@map("reports")
+}
+
+// =============================================================================
+// 5. INTERCONNEXION SOS JURISTE ↔ CABINETPRO (IDEMPOTENT & RÉVOCABLE)
+// =============================================================================
+
+model ExternalLink {
+  id               String             @id @default(uuid()) @db.Uuid
+  cabinetId        String             @db.Uuid
+  sourceSystem     ExternalSystem
+  sourceEntityType String             // ex. "LEGAL_REQUEST", "USER", "APPOINTMENT"
+  sourceEntityId   String             @db.Uuid
+  targetEntityType String             // ex. "DOSSIER", "CLIENT", "APPOINTMENT"
+  targetEntityId   String             @db.Uuid
+  correlationId    String             @db.Uuid
+  status           ExternalLinkStatus @default(ACTIVE)
+  revokedAt        DateTime?
+  revokedById      String?            @db.Uuid
+  revokeReason     String?
+  createdAt        DateTime           @default(now())
+  updatedAt        DateTime           @updatedAt
+
+  cabinet    Cabinet     @relation(fields: [cabinetId], references: [id], onDelete: Restrict)
+  syncEvents SyncEvent[]
+
+  @@unique([cabinetId, sourceSystem, sourceEntityType, sourceEntityId, targetEntityType])
+  @@index([correlationId])
+  @@map("external_links")
+}
+
+model SyncEvent {
+  id               String          @id @default(uuid()) @db.Uuid
+  cabinetId        String          @db.Uuid
+  externalLinkId   String?         @db.Uuid
+  direction        SyncDirection
+  eventType        String          // ex. "REQUEST_ACCEPTED_CONVERT", "STATUS_PUBLISHED"
+  correlationId    String          @db.Uuid
+  idempotencyKey   String          @unique
+  /// Charge minimale autorisée uniquement — jamais de note ni document interne
+  payloadMinimized Json
+  status           SyncEventStatus @default(EN_ATTENTE)
+  attempts         Int             @default(0)
+  maxAttempts      Int             @default(5)
+  nextRetryAt      DateTime?
+  lastErrorCode    String?
+  lastErrorSummary String?         // Sans PII
+  processedAt      DateTime?
+  resolvedById     String?         @db.Uuid
+  resolutionNote   String?
+  createdAt        DateTime        @default(now())
+  updatedAt        DateTime        @updatedAt
+
+  cabinet      Cabinet       @relation(fields: [cabinetId], references: [id], onDelete: Restrict)
+  externalLink ExternalLink? @relation(fields: [externalLinkId], references: [id], onDelete: SetNull)
+
+  @@index([cabinetId, status, nextRetryAt])
+  @@index([correlationId])
+  @@map("sync_events")
+}
+
+// =============================================================================
+// 6. CABINETPRO — CLIENTS, TIERS, DOSSIERS, AUDIENCES, TÂCHES, ÉCHÉANCES, GED
+// =============================================================================
+
+model Client {
+  id                String       @id @default(uuid()) @db.Uuid
+  cabinetId         String       @db.Uuid
+  type              PersonType   @default(PERSONNE_PHYSIQUE)
+  displayName       String
+  /// Clés normalisées (unaccent + minuscule / chiffres seuls) pour détection de doublons
+  normalizedName    String
+  firstName         String?
+  lastName          String?
+  companyName       String?
+  niu               String?      // Numéro d'Identifiant Unique (CM)
+  rccm              String?
+  email             String?
+  normalizedEmail   String?
+  phone             String?
+  normalizedPhone   String?
+  address           String?
+  cityId            String?      @db.Uuid
+  preferredLanguage Locale       @default(FR)
+  source            ClientSource @default(MANUAL)
+  consentGivenAt    DateTime?
+  sourceExternalId  String?      @db.Uuid // Lien non bloquant vers LegalRequest/User
+  archivedAt        DateTime?
+  deletedAt         DateTime?    // Corbeille / soft-delete
+  version           Int          @default(1)
+  createdAt         DateTime     @default(now())
+  updatedAt         DateTime     @updatedAt
+
+  cabinet        Cabinet        @relation(fields: [cabinetId], references: [id], onDelete: Restrict)
+  city           City?          @relation(fields: [cityId], references: [id], onDelete: SetNull)
+  dossiers       Dossier[]
+  dossierParties DossierParty[]
+  documents      Document[]
+
+  @@index([cabinetId, deletedAt, normalizedName])
+  @@index([cabinetId, normalizedEmail])
+  @@index([cabinetId, normalizedPhone])
+  @@map("clients")
+}
+
+model ThirdParty {
+  id              String             @id @default(uuid()) @db.Uuid
+  cabinetId       String             @db.Uuid
+  roleType        ThirdPartyRoleType
+  personType      PersonType         @default(PERSONNE_PHYSIQUE)
+  displayName     String
+  normalizedName  String
+  organization    String?
+  email           String?
+  phone           String?
+  normalizedPhone String?
+  address         String?
+  cityId          String?            @db.Uuid
+  notes           String?            // INTERNE cabinet
+  deletedAt       DateTime?
+  createdAt       DateTime           @default(now())
+  updatedAt       DateTime           @updatedAt
+
+  cabinet        Cabinet        @relation(fields: [cabinetId], references: [id], onDelete: Restrict)
+  city           City?          @relation(fields: [cityId], references: [id], onDelete: SetNull)
+  dossierParties DossierParty[]
+
+  @@index([cabinetId, roleType, normalizedName])
+  @@map("third_parties")
+}
+
+model Dossier {
+  id                    String                 @id @default(uuid()) @db.Uuid
+  cabinetId             String                 @db.Uuid
+  reference             String                 // Unique par cabinet (ex. CAB-2026-0001)
+  title                 String
+  summary               String?
+  clientId              String                 @db.Uuid
+  leadMemberId          String                 @db.Uuid
+  siteId                String?                @db.Uuid
+  businessPackCode      String                 @default("AVOCAT")
+  status                DossierStatus          @default(OPEN)
+  priority              DossierPriority        @default(NORMAL)
+  confidentiality       DossierConfidentiality @default(CABINET_STANDARD)
+
+  // Raccordement volontaire et publication sélective vers SOS Juriste
+  sourceLegalRequestId  String?                @db.Uuid
+  sosPublicationEnabled Boolean                @default(false)
+  sosPublicStatusLabel  String?                // Statut simplifié volontairement publié
+
+  openedAt              DateTime               @default(now())
+  closedAt              DateTime?
+  archivedAt            DateTime?
+
+  // Corbeille / restauration (jamais de suppression silencieuse)
+  deletedAt             DateTime?
+  deletedById           String?                @db.Uuid
+  deleteReason          String?
+
+  version               Int                    @default(1) // Verrou optimiste
+  createdAt             DateTime               @default(now())
+  updatedAt             DateTime               @updatedAt
+
+  cabinet            Cabinet            @relation(fields: [cabinetId], references: [id], onDelete: Restrict)
+  client             Client             @relation(fields: [clientId], references: [id], onDelete: Restrict)
+  leadMember         CabinetMember      @relation("DossierLead", fields: [leadMemberId], references: [id], onDelete: Restrict)
+  site               CabinetSite?       @relation(fields: [siteId], references: [id], onDelete: SetNull)
+  sourceLegalRequest LegalRequest?      @relation("DossierFromRequest", fields: [sourceLegalRequestId], references: [id], onDelete: SetNull)
+  authorizedMembers  DossierMember[]
+  parties            DossierParty[]
+  avocatMeta         DossierAvocatMeta?
+  events             DossierEvent[]
+  hearings           Hearing[]
+  procedureActs      ProcedureAct[]
+  tasks              Task[]
+  deadlines          Deadline[]
+  documents          Document[]
+  notes              DossierNote[]
+  clientConversation Conversation?
+  appointments       Appointment[]
+
+  @@unique([cabinetId, reference])
+  @@index([cabinetId, status, deletedAt])
+  @@index([cabinetId, clientId])
+  @@index([cabinetId, leadMemberId])
+  @@index([cabinetId, confidentiality])
+  @@index([sourceLegalRequestId])
+  @@map("dossiers")
+}
+
+/// Restriction nominative d'accès pour les dossiers RESTRICTED_MEMBERS
+model DossierMember {
+  id          String             @id @default(uuid()) @db.Uuid
+  cabinetId   String             @db.Uuid
+  dossierId   String             @db.Uuid
+  memberId    String             @db.Uuid
+  accessLevel DossierAccessLevel @default(READ)
+  grantedById String             @db.Uuid
+  grantedAt   DateTime           @default(now())
+  revokedAt   DateTime?
+
+  cabinet Cabinet       @relation(fields: [cabinetId], references: [id], onDelete: Restrict)
+  dossier Dossier       @relation(fields: [dossierId], references: [id], onDelete: Cascade)
+  member  CabinetMember @relation(fields: [memberId], references: [id], onDelete: Cascade)
+
+  @@unique([dossierId, memberId])
+  @@index([cabinetId, memberId, revokedAt])
+  @@map("dossier_members")
+}
+
+model DossierParty {
+  id           String               @id @default(uuid()) @db.Uuid
+  dossierId    String               @db.Uuid
+  clientId     String?              @db.Uuid
+  thirdPartyId String?              @db.Uuid
+  capacity     DossierPartyCapacity
+  isAdverse    Boolean              @default(false)
+  notes        String?              // INTERNE
+  createdAt    DateTime             @default(now())
+
+  dossier    Dossier     @relation(fields: [dossierId], references: [id], onDelete: Cascade)
+  client     Client?     @relation(fields: [clientId], references: [id], onDelete: Restrict)
+  thirdParty ThirdParty? @relation(fields: [thirdPartyId], references: [id], onDelete: Restrict)
+
+  @@index([dossierId, isAdverse])
+  @@map("dossier_parties")
+}
+
+/// Extension pack métier Avocat (Lot 1 prioritaire — cahier des charges §6.1)
+model DossierAvocatMeta {
+  dossierId           String               @id @db.Uuid
+  jurisdiction        String?
+  chamber             String?
+  rgNumber            String?              // Numéro de rôle général
+  judgeName           String?
+  subjectMatter       String?
+  claimAmountXaf      BigInt?              // FCFA sans décimales
+  introDate           DateTime?            @db.Date
+  counselOpposing     String?
+  conflictCheckStatus ConflictCheckStatus  @default(PENDING)
+  conflictCheckedAt   DateTime?
+  conflictCheckedById String?              @db.Uuid
+  packVersion         String               @default("1.0.0")
+  updatedAt           DateTime             @updatedAt
+
+  dossier Dossier @relation(fields: [dossierId], references: [id], onDelete: Cascade)
+
+  @@map("dossier_avocat_meta")
+}
+
+/// Chronologie IMMUABLE du dossier (UPDATE/DELETE bloqués par trigger SQL)
+model DossierEvent {
+  id                String             @id @default(uuid()) @db.Uuid
+  cabinetId         String             @db.Uuid
+  dossierId         String             @db.Uuid
+  eventType         String             // ex. "DOSSIER_CREATED", "HEARING_SCHEDULED", "DOC_PUBLISHED"
+  title             String
+  summary           String?
+  visibility        DocumentVisibility @default(INTERNAL)
+  actorUserId       String?            @db.Uuid
+  actorMemberId     String?            @db.Uuid
+  relatedEntityType String?
+  relatedEntityId   String?            @db.Uuid
+  occurredAt        DateTime           @default(now())
+  createdAt         DateTime           @default(now())
+
+  cabinet     Cabinet        @relation(fields: [cabinetId], references: [id], onDelete: Restrict)
+  dossier     Dossier        @relation(fields: [dossierId], references: [id], onDelete: Restrict)
+  actorUser   User?          @relation("DossierEventActor", fields: [actorUserId], references: [id], onDelete: SetNull)
+  actorMember CabinetMember? @relation("DossierEventMember", fields: [actorMemberId], references: [id], onDelete: SetNull)
+
+  @@index([cabinetId, dossierId, occurredAt])
+  @@map("dossier_events")
+}
+
+model Hearing {
+  id                   String        @id @default(uuid()) @db.Uuid
+  cabinetId            String        @db.Uuid
+  dossierId            String        @db.Uuid
+  hearingType          HearingType   @default(AUDIENCE)
+  jurisdiction         String?
+  chamber              String?
+  room                 String?
+  startsAt             DateTime
+  endsAt               DateTime?
+  timezone             String        @default("Africa/Douala")
+  status               HearingStatus @default(SCHEDULED)
+  postponedFromId      String?       @db.Uuid
+  outcomeSummary       String?
+  internalNotes        String?       // Jamais exposé côté client
+  clientVisibleSummary String?       // Publié uniquement si isClientVisible = true
+  isClientVisible      Boolean       @default(false)
+  responsibleMemberId  String?       @db.Uuid
+  createdById          String        @db.Uuid
+  deletedAt            DateTime?
+  createdAt            DateTime      @default(now())
+  updatedAt            DateTime      @updatedAt
+
+  cabinet           Cabinet        @relation(fields: [cabinetId], references: [id], onDelete: Restrict)
+  dossier           Dossier        @relation(fields: [dossierId], references: [id], onDelete: Restrict)
+  postponedFrom     Hearing?       @relation("HearingPostponement", fields: [postponedFromId], references: [id], onDelete: SetNull)
+  postponements     Hearing[]      @relation("HearingPostponement")
+  responsibleMember CabinetMember? @relation("HearingResponsible", fields: [responsibleMemberId], references: [id], onDelete: SetNull)
+
+  @@index([cabinetId, startsAt, status])
+  @@index([dossierId, startsAt])
+  @@map("hearings")
+}
+
+model ProcedureAct {
+  id               String    @id @default(uuid()) @db.Uuid
+  cabinetId        String    @db.Uuid
+  dossierId        String    @db.Uuid
+  actType          String    // ex. "ASSIGNATION", "SIGNIFICATION", "CONCLUSIONS", "APPEL"
+  reference        String?
+  servedAt         DateTime?
+  servedBy         String?   // ex. Huissier instrumentaire
+  recipientLabel   String?
+  documentId       String?   @db.Uuid
+  dueDate          DateTime? @db.Date
+  internalNotes    String?   // Jamais exposé côté client
+  isClientVisible  Boolean   @default(false)
+  createdById      String    @db.Uuid
+  deletedAt        DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  cabinet  Cabinet   @relation(fields: [cabinetId], references: [id], onDelete: Restrict)
+  dossier  Dossier   @relation(fields: [dossierId], references: [id], onDelete: Restrict)
+  document Document? @relation(fields: [documentId], references: [id], onDelete: SetNull)
+
+  @@index([cabinetId, dossierId, servedAt])
+  @@map("procedure_acts")
+}
+
+model Task {
+  id                 String          @id @default(uuid()) @db.Uuid
+  cabinetId          String          @db.Uuid
+  dossierId          String?         @db.Uuid
+  parentTaskId       String?         @db.Uuid
+  title              String
+  description        String?
+  assignedToMemberId String?         @db.Uuid
+  createdById        String          @db.Uuid
+  priority           DossierPriority @default(NORMAL)
+  status             WorkItemStatus  @default(A_FAIRE)
+  dueAt              DateTime?
+  completedAt        DateTime?
+  recurrenceRule     String?         // Format RRULE RFC 5545 optionnel
+  isClientVisible    Boolean         @default(false)
+  version            Int             @default(1)
+  deletedAt          DateTime?
+  createdAt          DateTime        @default(now())
+  updatedAt          DateTime        @updatedAt
+
+  cabinet    Cabinet        @relation(fields: [cabinetId], references: [id], onDelete: Restrict)
+  dossier    Dossier?       @relation(fields: [dossierId], references: [id], onDelete: Restrict)
+  parentTask Task?          @relation("TaskSubtasks", fields: [parentTaskId], references: [id], onDelete: Cascade)
+  subtasks   Task[]         @relation("TaskSubtasks")
+  assignedTo CabinetMember? @relation("TaskAssignee", fields: [assignedToMemberId], references: [id], onDelete: SetNull)
+
+  @@index([cabinetId, status, dueAt])
+  @@index([cabinetId, assignedToMemberId, status])
+  @@index([dossierId])
+  @@map("tasks")
+}
+
+/// Échéances métier : outil d'organisation et de rappel, jamais avis juridique automatique.
+/// Suppression physique interdite (trigger SQL) — annulation tracée obligatoire.
+model Deadline {
+  id                  String             @id @default(uuid()) @db.Uuid
+  cabinetId           String             @db.Uuid
+  dossierId           String             @db.Uuid
+  title               String
+  description         String?
+  startDate           DateTime           @db.Date
+  ruleName            String?
+  ruleReference       String?            // ex. texte source — jamais codé en dur
+  dueDate             DateTime           @db.Date
+  timezone            String             @default("Africa/Douala")
+  status              WorkItemStatus     @default(A_FAIRE)
+
+  // Traçabilité obligatoire (REC-09)
+  sourceType          DeadlineSourceType @default(MANUAL)
+  sourceCitation      String?            // Source officielle ou « non vérifié »
+  sourceVerifiedAt    DateTime?
+  validatedByMemberId String?            @db.Uuid
+  validatedAt         DateTime?
+
+  // Rappels & escalade si non reçu / non acquitté
+  reminderOffsetsDays Int[]              @default([15, 7, 2]) // À VALIDER
+  lastReminderSentAt  DateTime?
+  reminderAckedAt     DateTime?
+  escalationLevel     Int                @default(0)
+  escalatedAt         DateTime?
+
+  completedAt         DateTime?
+  cancelledAt         DateTime?
+  cancelReason        String?
+  cancelledById       String?            @db.Uuid
+  version             Int                @default(1)
+  createdAt           DateTime           @default(now())
+  updatedAt           DateTime           @updatedAt
+
+  cabinet           Cabinet            @relation(fields: [cabinetId], references: [id], onDelete: Restrict)
+  dossier           Dossier            @relation(fields: [dossierId], references: [id], onDelete: Restrict)
+  validatedByMember CabinetMember?     @relation("DeadlineValidator", fields: [validatedByMemberId], references: [id], onDelete: SetNull)
+  reminders         DeadlineReminder[]
+
+  @@index([cabinetId, status, dueDate])
+  @@index([dossierId, dueDate])
+  @@index([dueDate, cancelledAt])
+  @@map("deadlines")
+}
+
+model DeadlineReminder {
+  id                  String             @id @default(uuid()) @db.Uuid
+  cabinetId           String             @db.Uuid
+  deadlineId          String             @db.Uuid
+  recipientMemberId   String             @db.Uuid
+  offsetDays          Int
+  scheduledFor        DateTime
+  sentAt              DateTime?
+  deliveryStatus      NotificationStatus @default(PENDING)
+  acknowledgedAt      DateTime?
+  escalatedToMemberId String?            @db.Uuid
+  escalatedAt         DateTime?
+  createdAt           DateTime           @default(now())
+
+  cabinet           Cabinet        @relation(fields: [cabinetId], references: [id], onDelete: Restrict)
+  deadline          Deadline       @relation(fields: [deadlineId], references: [id], onDelete: Restrict)
+  recipientMember   CabinetMember  @relation("ReminderRecipient", fields: [recipientMemberId], references: [id], onDelete: Restrict)
+  escalatedToMember CabinetMember? @relation("ReminderEscalatedTo", fields: [escalatedToMemberId], references: [id], onDelete: SetNull)
+
+  @@unique([deadlineId, recipientMemberId, offsetDays])
+  @@index([scheduledFor, deliveryStatus])
+  @@map("deadline_reminders")
+}
+
+/// Jours fériés du Cameroun — référentiel versionné (dates exactes / fêtes mobiles : À VALIDER)
+model PublicHoliday {
+  id          String    @id @default(uuid()) @db.Uuid
+  countryCode String    @default("CM")
+  date        DateTime  @db.Date
+  nameFr      String
+  nameEn      String
+  isMovable   Boolean   @default(false)
+  sourceRef   String?   // Décret/source officielle ou « non vérifié »
+  verifiedAt  DateTime?
+  verifiedBy  String?
+  createdAt   DateTime  @default(now())
+
+  @@unique([countryCode, date, nameFr])
+  @@index([countryCode, date])
+  @@map("public_holidays")
+}
+
+model Document {
+  id               String             @id @default(uuid()) @db.Uuid
+  cabinetId        String             @db.Uuid
+  dossierId        String?            @db.Uuid
+  clientId         String?            @db.Uuid
+  category         DocumentCategory   @default(PIECE)
+  title            String
+  /// Par défaut STRICTEMENT INTERNAL (REC-04) — publication explicite obligatoire.
+  visibility       DocumentVisibility @default(INTERNAL)
+  currentVersionId String?            @unique @db.Uuid
+  isLocked         Boolean            @default(false)
+  publishedToSosAt DateTime?
+  publishedById    String?            @db.Uuid
+  createdById      String             @db.Uuid
+  deletedAt        DateTime?          // Corbeille
+  deletedById      String?            @db.Uuid
+  deleteReason     String?
+  createdAt        DateTime           @default(now())
+  updatedAt        DateTime           @updatedAt
+
+  cabinet        Cabinet           @relation(fields: [cabinetId], references: [id], onDelete: Restrict)
+  dossier        Dossier?          @relation(fields: [dossierId], references: [id], onDelete: Restrict)
+  client         Client?           @relation(fields: [clientId], references: [id], onDelete: Restrict)
+  versions       DocumentVersion[] @relation("DocumentVersions")
+  currentVersion DocumentVersion?  @relation("CurrentDocumentVersion", fields: [currentVersionId], references: [id], onDelete: SetNull)
+  shareLinks     ShareLink[]
+  procedureActs  ProcedureAct[]
+
+  @@index([cabinetId, dossierId, deletedAt])
+  @@index([cabinetId, visibility])
+  @@map("documents")
+}
+
+model DocumentVersion {
+  id               String         @id @default(uuid()) @db.Uuid
+  cabinetId        String         @db.Uuid
+  documentId       String         @db.Uuid
+  versionNumber    Int
+  storageKey       String         @unique // S3 privé chiffré
+  originalFilename String
+  mimeType         String
+  sizeBytes        Int
+  sha256Checksum   String
+  scanStatus       FileScanStatus @default(PENDING)
+  scannedAt        DateTime?
+  uploadedById     String         @db.Uuid
+  comment          String?
+  createdAt        DateTime       @default(now())
+
+  cabinet          Cabinet     @relation(fields: [cabinetId], references: [id], onDelete: Restrict)
+  document         Document    @relation("DocumentVersions", fields: [documentId], references: [id], onDelete: Restrict)
+  currentForDoc    Document?   @relation("CurrentDocumentVersion")
+  uploadedBy       User        @relation("DocVersionUploader", fields: [uploadedById], references: [id], onDelete: Restrict)
+  shareLinks       ShareLink[]
+
+  @@unique([documentId, versionNumber])
+  @@index([cabinetId, scanStatus])
+  @@map("document_versions")
+}
+
+model ShareLink {
+  id                String    @id @default(uuid()) @db.Uuid
+  cabinetId         String    @db.Uuid
+  documentId        String    @db.Uuid
+  documentVersionId String?   @db.Uuid
+  tokenHash         String    @unique // SHA-256 du jeton de partage
+  recipientLabel    String
+  recipientEmail    String?
+  passwordHash      String?
+  maxAccessCount    Int?
+  accessCount       Int       @default(0)
+  expiresAt         DateTime
+  revokedAt         DateTime?
+  revokedById       String?   @db.Uuid
+  lastAccessedAt    DateTime?
+  createdById       String    @db.Uuid
+  createdAt         DateTime  @default(now())
+
+  cabinet         Cabinet              @relation(fields: [cabinetId], references: [id], onDelete: Restrict)
+  document        Document             @relation(fields: [documentId], references: [id], onDelete: Restrict)
+  documentVersion DocumentVersion?     @relation(fields: [documentVersionId], references: [id], onDelete: SetNull)
+  createdBy       User                 @relation("ShareLinkCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  accessLogs      ShareLinkAccessLog[]
+
+  @@index([cabinetId, expiresAt, revokedAt])
+  @@index([documentId])
+  @@map("share_links")
+}
+
+/// Journal immuable des accès aux liens de partage
+model ShareLinkAccessLog {
+  id          String   @id @default(uuid()) @db.Uuid
+  shareLinkId String   @db.Uuid
+  accessedAt  DateTime @default(now())
+  ipAddress   String?
+  userAgent   String?
+  succeeded   Boolean
+  reason      String?
+
+  shareLink ShareLink @relation(fields: [shareLinkId], references: [id], onDelete: Restrict)
+
+  @@index([shareLinkId, accessedAt])
+  @@map("share_link_access_logs")
+}
+
+/// Notes internes : STRICTEMENT INTERNAL_ONLY (jamais exposées côté SOS Juriste ou client)
+model DossierNote {
+  id             String                 @id @default(uuid()) @db.Uuid
+  cabinetId      String                 @db.Uuid
+  dossierId      String                 @db.Uuid
+  authorMemberId String                 @db.Uuid
+  title          String?
+  body           String
+  visibility     InternalOnlyVisibility @default(INTERNAL_ONLY)
+  isPinned       Boolean                @default(false)
+  version        Int                    @default(1)
+  deletedAt      DateTime?
+  createdAt      DateTime               @default(now())
+  updatedAt      DateTime               @updatedAt
+
+  cabinet      Cabinet       @relation(fields: [cabinetId], references: [id], onDelete: Restrict)
+  dossier      Dossier       @relation(fields: [dossierId], references: [id], onDelete: Restrict)
+  authorMember CabinetMember @relation("NoteAuthor", fields: [authorMemberId], references: [id], onDelete: Restrict)
+
+  @@index([cabinetId, dossierId, deletedAt])
+  @@map("dossier_notes")
+}
+
+// =============================================================================
+// 7. TRANSVERSES — IDEMPOTENCE, AUDIT APPEND-ONLY, SUPPORT, FEATURE FLAGS
+// =============================================================================
+
+model IdempotencyKey {
+  id             String    @id @default(uuid()) @db.Uuid
+  key            String
+  scope          String    // ex. "POST:/v1/legal-requests", "POST:/v1/dossiers/from-request"
+  actorUserId    String?   @db.Uuid
+  cabinetId      String?   @db.Uuid
+  requestHash    String
+  responseStatus Int?
+  responseBody   Json?
+  lockedUntil    DateTime?
+  expiresAt      DateTime
+  createdAt      DateTime  @default(now())
+
+  actor   User?    @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
+  cabinet Cabinet? @relation(fields: [cabinetId], references: [id], onDelete: SetNull)
+
+  @@unique([key, scope])
+  @@index([expiresAt])
+  @@map("idempotency_keys")
+}
+
+/// Journal d'audit APPEND-ONLY (UPDATE et DELETE bloqués par trigger SQL).
+/// ⚠️ Aucune donnée personnelle ni confidentielle dans `metadata`.
+model AuditLog {
+  id           String   @id @default(uuid()) @db.Uuid
+  occurredAt   DateTime @default(now())
+  actorUserId  String?  @db.Uuid
+  actorRole    String?
+  cabinetId    String?  @db.Uuid
+  action       String   // ex. "KYC_STATUS_CHANGED", "DOC_PUBLISHED_TO_CLIENT"
+  resourceType String
+  resourceId   String?  @db.Uuid
+  ipAddress    String?  // Vraie IP extraite derrière proxy de confiance
+  userAgent    String?
+  requestId    String?
+  metadata     Json?    // Identifiants/codes techniques uniquement, pas de PII
+  prevHash     String?  // Chaînage de hachage SHA-256 optionnel anti-altération
+  entryHash    String?
+
+  actor   User?    @relation("AuditActor", fields: [actorUserId], references: [id], onDelete: SetNull)
+  cabinet Cabinet? @relation(fields: [cabinetId], references: [id], onDelete: SetNull)
+
+  @@index([cabinetId, occurredAt])
+  @@index([actorUserId, occurredAt])
+  @@index([resourceType, resourceId])
+  @@index([action, occurredAt])
+  @@map("audit_logs")
+}
+
+/// Accès support exceptionnel VELLORA : rare, justifié, temporaire, approuvé, audité.
+model ExceptionalSupportAccess {
+  id            String    @id @default(uuid()) @db.Uuid
+  supportUserId String    @db.Uuid
+  cabinetId     String    @db.Uuid
+  dossierId     String?   @db.Uuid
+  ticketRef     String
+  reason        String
+  approvedById  String    @db.Uuid
+  startsAt      DateTime  @default(now())
+  expiresAt     DateTime
+  revokedAt     DateTime?
+  createdAt     DateTime  @default(now())
+
+  supportUser User    @relation("SupportAgent", fields: [supportUserId], references: [id], onDelete: Restrict)
+  approvedBy  User    @relation("SupportApprover", fields: [approvedById], references: [id], onDelete: Restrict)
+  cabinet     Cabinet @relation(fields: [cabinetId], references: [id], onDelete: Restrict)
+
+  @@index([supportUserId, cabinetId, expiresAt])
+  @@map("exceptional_support_accesses")
+}
+
+/// Paramètres administrables et interrupteurs de sécurité (feature flags).
+/// Valeurs par défaut recommandées au seed du Lot 1 :
+///   - BILLING_ENABLED            = false  (DISABLED — validation écrite Miss IA requise)
+///   - CREDITS_ENABLED            = false  (DISABLED — validation écrite Miss IA + D-05..D-07, D-16, D-17)
+///   - ESCROW_ENABLED             = false  (DISABLED — Lot 3 fonds de tiers + D-15)
+///   - AI_ASSIST_ENABLED          = true   (TO_VALIDATE — consentement explicite + repli sans IA)
+///   - AI_MONTHLY_BUDGET_USD      = 50     (TO_VALIDATE — plafond coût)
+///   - REQUEST_EXPIRY_HOURS       = 72     (TO_VALIDATE — D-18)
+///   - UPLOAD_MAX_BYTES           = 10485760 (10 Mo — TO_VALIDATE)
+///   - KYC_VALIDITY_MONTHS        = 12     (TO_VALIDATE — D-09)
+///   - DEFAULT_REMINDER_OFFSETS   = [15,7,2] (TO_VALIDATE)
+///   - REPORT_REMINDER_HOURS      = 48
+///   - REPORT_HUMAN_REPORT_HOURS  = 72
+///   - SHARE_LINK_MAX_TTL_DAYS    = 30     (TO_VALIDATE)
+model SystemSetting {
+  key                     String           @id
+  valueJson               Json
+  valueType               SettingValueType
+  description             String
+  isFeatureFlag           Boolean          @default(false)
+  requiresLegalValidation Boolean          @default(false)
+  status                  SettingStatus    @default(TO_VALIDATE)
+  decisionRef             String?          // ex. "D-18", "D-09"
+  updatedById             String?          @db.Uuid
+  updatedAt               DateTime         @updatedAt
+
+  updatedBy User? @relation("SettingUpdater", fields: [updatedById], references: [id], onDelete: SetNull)
+
+  @@map("system_settings")
+}
+
+// =============================================================================
+// 8. RÉSERVATION LOT 2 / LOT 3 — DÉSACTIVÉ (NE PAS MIGRER AU LOT 1)
+// =============================================================================
+// Les entités ci-dessous sont documentées à des fins d'alignement d'architecture
+// uniquement. Elles restent STRICTEMENT désactivées (feature flags à false) tant
+// que Miss IA n'a pas validé par écrit le cadre juridique, fiscal et déontologique.
+//
+// [DISABLED — LOT 2] Portefeuilles de crédits SÉPARÉS (cahier des charges §7.3) :
+//   - JusticiableCreditWallet / JusticiableCreditTransaction (débit à l'envoi,
+//     restitution auto si refus/expiration — D-16, D-18, D-19).
+//   - ProfessionalCreditWallet / ProfessionalCreditTransaction (débit uniquement
+//     après acceptation, JAMAIS mélangé au portefeuille justiciable — D-05, D-06,
+//     D-07, D-17).
+//   - Opérations atomiques, ledger immuable (pas de UPDATE de solde sans écriture).
+//
+// [DISABLED — LOT 2] Abonnements, facturation & paiements Mobile Money :
+//   - CommercialPlan (D-01, D-02, D-03, D-04), CabinetSubscription
+//   - Quote, FeeAgreement (loi n° 90/059 art. 27 et 37 — À VALIDER)
+//   - Invoice, InvoiceLine, CreditNote, Expense, Provision
+//   - PaymentTransaction (MTN MoMo, Orange Money, agrégateur — D-11),
+//     PaymentWebhookEvent (idempotent — REC-05), CommissionRule (D-10)
+//
+// [DISABLED — LOT 2] Matching explicable, disponibilités récurrentes & packs métier :
+//   - MatchingRuleVersion (score explicable, visibilité payante séparée — D-08)
+//   - RecurringAvailabilitySlot
+//   - DossierHuissierMeta, DossierNotaireMeta, DossierComptableMeta, DossierFiscalMeta
+//
+// [DISABLED — LOT 3] Fonds clients / comptes de tiers (sécurité critique — REC-08) :
+//   - ClientTrustAccount (séparé des fonds propres),
+//   - ClientTrustEntry (append-only, correction par contrepassation uniquement,
+//     contrainte SQL empêchant tout décaissement > solde disponible — D-15),
+//   - TrustReconciliation
+//
+// [DISABLED — LOT 3] Terrain & intégrations externes :
+//   - BailiffTour / BailiffAttempt (sync hors ligne + gestion conflits)
+//   - VideoRoom (Jitsi/WebRTC/Meet — D-11)
+//   - OcrJob (pièces KYC/documents)
+//   - CalendarIntegration (Google/Outlook)
